@@ -140,6 +140,7 @@ form.comhora input:first-child{flex-basis:100%}
 </div>
 </div>
 </main>
+<script src="https://accounts.google.com/gsi/client" async></script>
 <script>
 const $=id=>document.getElementById(id);
 const curtos=['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'];
@@ -248,11 +249,33 @@ async function buscarGoogle(forcar){
   }
   situacao();redesenhar();
 }
-$('gatualizar').onclick=()=>buscarGoogle(true);
-(window.claude?window.claude.use('mcp'):Promise.resolve(null)).then(x=>{
-  mcp=x;
-  if(mcp)buscarGoogle();else $('gstatus').textContent='Google Agenda ainda não conectado.';
-});
+const CLIENT_ID='592638044780-sd4q1rdhu4pfhvkspfs6l08dbtm7ia8r.apps.googleusercontent.com';
+let token=null,cliente=null;
+try{const t=JSON.parse(localStorage.getItem('gtoken'));if(t&&t.ate>Date.now())token=t}catch(e){}
+const valido=()=>token&&token.ate>Date.now();
+const google_={async callTool(_,tool,input){
+  const u=new URL('https://www.googleapis.com/calendar/v3/'+(tool==='list_calendars'?'users/me/calendarList':'calendars/'+encodeURIComponent(input.calendarId)+'/events'));
+  if(tool==='list_events'){u.searchParams.set('timeMin',new Date(input.startTime).toISOString());u.searchParams.set('timeMax',new Date(input.endTime).toISOString());u.searchParams.set('singleEvents','true');u.searchParams.set('orderBy','startTime');u.searchParams.set('maxResults','250')}
+  if(input.pageToken)u.searchParams.set('pageToken',input.pageToken);
+  const r=await fetch(u,{headers:{Authorization:'Bearer '+(token&&token.v)}});
+  if(r.status===401){token=null;try{localStorage.removeItem('gtoken')}catch(e){}}
+  if(!r.ok)throw new Error(r.status);
+  const j=await r.json();
+  return {payload:{[tool==='list_calendars'?'calendars':'events']:j.items||[],nextPageToken:j.nextPageToken}};
+}};
+function conectar(){
+  if(!window.google||!google.accounts){$('gstatus').textContent='O login do Google ainda está carregando. Toque de novo.';return}
+  cliente=cliente||google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:'https://www.googleapis.com/auth/calendar.readonly',callback:r=>{
+    if(!r.access_token){$('gstatus').textContent='Não foi possível entrar no Google.';return}
+    token={v:r.access_token,ate:Date.now()+(r.expires_in-60)*1000};
+    try{localStorage.setItem('gtoken',JSON.stringify(token))}catch(e){}
+    ligar();
+  }});
+  cliente.requestAccessToken();
+}
+function ligar(){mcp=google_;agendas=null;for(const k in meses)delete meses[k];$('gatualizar').textContent='Atualizar';buscarGoogle()}
+$('gatualizar').onclick=()=>valido()?buscarGoogle(true):conectar();
+if(valido())Promise.resolve().then(ligar);else{$('gatualizar').textContent='Entrar com Google';$('gstatus').textContent='Google Agenda não conectado.'}
 function desenhar(){
   buscarGoogle();situacao();
   listaEventos();
