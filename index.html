@@ -151,7 +151,7 @@ const chave=d=>`${d.getFullYear()}-${d.getMonth()+1}-${d.getDate()}`;
 const ds=d=>(d.getDay()+6)%7;
 let sem=new Date();
 let sel=new Date(), mes=new Date(sel.getFullYear(),sel.getMonth(),1);
-function salvar(k){desenhar();gravar(k,{itens:dados[k]||[]})}
+function salvar(k){desenhar();gravar(k,{itens:dados[k]||[]});enviar()}
 function el(tag,txt,cls){const e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e}
 // data = chave do dia concreto; assim uma tarefa semanal é concluída só naquela data
 function lista(k,data){
@@ -251,30 +251,69 @@ async function buscarGoogle(forcar){
 }
 const CLIENT_ID='592638044780-sd4q1rdhu4pfhvkspfs6l08dbtm7ia8r.apps.googleusercontent.com';
 let token=null,cliente=null;
-try{const t=JSON.parse(localStorage.getItem('gtoken'));if(t&&t.ate>Date.now())token=t}catch(e){}
+try{const t=JSON.parse(localStorage.getItem('gtoken2'));if(t&&t.ate>Date.now())token=t}catch(e){}
 const valido=()=>token&&token.ate>Date.now();
 const google_={async callTool(_,tool,input){
   const u=new URL('https://www.googleapis.com/calendar/v3/'+(tool==='list_calendars'?'users/me/calendarList':'calendars/'+encodeURIComponent(input.calendarId)+'/events'));
   if(tool==='list_events'){u.searchParams.set('timeMin',new Date(input.startTime).toISOString());u.searchParams.set('timeMax',new Date(input.endTime).toISOString());u.searchParams.set('singleEvents','true');u.searchParams.set('orderBy','startTime');u.searchParams.set('maxResults','250')}
   if(input.pageToken)u.searchParams.set('pageToken',input.pageToken);
   const r=await fetch(u,{headers:{Authorization:'Bearer '+(token&&token.v)}});
-  if(r.status===401){token=null;try{localStorage.removeItem('gtoken')}catch(e){}}
+  if(r.status===401){token=null;try{localStorage.removeItem('gtoken2')}catch(e){}}
   if(!r.ok)throw new Error(r.status);
   const j=await r.json();
-  return {payload:{[tool==='list_calendars'?'calendars':'events']:j.items||[],nextPageToken:j.nextPageToken}};
+  return {payload:{[tool==='list_calendars'?'calendars':'events']:(j.items||[]).filter(e=>!(e.extendedProperties&&e.extendedProperties.private&&e.extendedProperties.private.sig)),nextPageToken:j.nextPageToken}};
 }};
 function conectar(){
   if(!window.google||!google.accounts){$('gstatus').textContent='O login do Google ainda está carregando. Toque de novo.';return}
-  cliente=cliente||google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:'https://www.googleapis.com/auth/calendar.readonly',callback:r=>{
+  cliente=cliente||google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:'https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events',callback:r=>{
     if(!r.access_token){$('gstatus').textContent='Não foi possível entrar no Google.';return}
     token={v:r.access_token,ate:Date.now()+(r.expires_in-60)*1000};
-    try{localStorage.setItem('gtoken',JSON.stringify(token))}catch(e){}
+    try{localStorage.setItem('gtoken2',JSON.stringify(token))}catch(e){}
     ligar();
   }});
   cliente.requestAccessToken();
 }
-function ligar(){mcp=google_;agendas=null;for(const k in meses)delete meses[k];$('gatualizar').textContent='Atualizar';buscarGoogle()}
-$('gatualizar').onclick=()=>valido()?buscarGoogle(true):conectar();
+function ligar(){mcp=google_;agendas=null;for(const k in meses)delete meses[k];$('gatualizar').textContent='Atualizar';buscarGoogle();enviar()}
+let enviando=false,denovo=false;
+const dois=n=>String(n).padStart(2,'0'),dia=d=>d.getFullYear()+'-'+dois(d.getMonth()+1)+'-'+dois(d.getDate());
+function desejados(){
+  const m=new Map(),tz=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const por=(chaveItem,titulo,data,h,regra)=>{
+    const sig=encodeURIComponent(chaveItem+'|'+(h||'')+'|'+titulo).slice(0,1000),ini=new Date(data+'T'+(h||'08:00')),fim=new Date(+ini+18e5);
+    const f=d=>dia(d)+'T'+dois(d.getHours())+':'+dois(d.getMinutes())+':00';
+    m.set(sig,{summary:titulo,start:{dateTime:f(ini),timeZone:tz},end:{dateTime:f(fim),timeZone:tz},...(regra?{recurrence:[regra]}:{}),reminders:{useDefault:false,overrides:[{method:'popup',minutes:0}]},extendedProperties:{private:{origem:'minhaAgenda',sig}}});
+  };
+  for(const k in dados){
+    if(k==='ev'){(dados.ev||[]).forEach(e=>por('ev'+e.d+(e.a?'a':''),e.t,e.d,null,e.a?'RRULE:FREQ=YEARLY':null));continue}
+    const s=k.match(/^s([0-6])$/),d=k.match(/^h?(\d{4})-(\d+)-(\d+)$/);
+    if(!s&&!d)continue;
+    let data;
+    if(s){const x=new Date();x.setDate(x.getDate()+(+s[1]-(x.getDay()+6)%7+7)%7);data=dia(x)}else data=d[1]+'-'+dois(d[2])+'-'+dois(d[3]);
+    (dados[k]||[]).forEach(t=>por(k,t.t,data,t.h,s?'RRULE:FREQ=WEEKLY':null));
+  }
+  return m;
+}
+async function api(metodo,caminho,corpo){
+  const r=await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events'+caminho,{method:metodo,headers:{Authorization:'Bearer '+token.v,'Content-Type':'application/json'},body:corpo&&JSON.stringify(corpo)});
+  if(!r.ok&&r.status!==410)throw new Error(r.status);
+  return r.status===204||r.status===410?{}:r.json();
+}
+async function enviar(){
+  if(!pronto||!valido())return;
+  if(enviando){denovo=true;return}
+  enviando=true;
+  try{
+    const quero=desejados(),tem=new Map();let p='';
+    do{const j=await api('GET','?privateExtendedProperty=origem%3DminhaAgenda&maxResults=2500'+(p?'&pageToken='+p:''));(j.items||[]).forEach(e=>{const g=e.extendedProperties&&e.extendedProperties.private;if(g&&g.sig&&!e.recurringEventId)tem.set(g.sig,e.id)});p=j.nextPageToken}while(p);
+    let antes=[];try{antes=JSON.parse(localStorage.getItem('gfeitos'))||[]}catch(e){}
+    for(const [sig,ev] of quero)if(!tem.has(sig))await api('POST','',ev);
+    for(const sig of antes)if(!quero.has(sig)&&tem.has(sig))await api('DELETE','/'+tem.get(sig));
+    try{localStorage.setItem('gfeitos',JSON.stringify([...quero.keys()]))}catch(e){}
+  }catch(e){$('gstatus').textContent='Não consegui enviar as tarefas ao Google Agenda. Toque em Atualizar.'}
+  enviando=false;
+  if(denovo){denovo=false;enviar()}
+}
+$('gatualizar').onclick=()=>{if(valido()){buscarGoogle(true);enviar()}else conectar()};
 if(valido())Promise.resolve().then(ligar);else{$('gatualizar').textContent='Entrar com Google';$('gstatus').textContent='Google Agenda não conectado.'}
 function desenhar(){
   buscarGoogle();situacao();
@@ -423,7 +462,7 @@ function aplicar(t){$('txtNota').value=t;mudou();limparIA()}
 $('juntar').onclick=()=>aplicar($('txtNota').value+'\n\n'+$('resposta').textContent);
 $('trocar').onclick=()=>aplicar($('resposta').textContent);
 function tudo(){desenhar();listaNotas();preencher()}
-function liberar(msg){pronto=true;document.querySelector('main').inert=false;status(msg)}
+function liberar(msg){pronto=true;document.querySelector('main').inert=false;status(msg);enviar()}
 async function iniciar(){
   document.querySelector('main').inert=true;tudo();
   const use=n=>window.claude?window.claude.use(n):Promise.resolve(null);
